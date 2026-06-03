@@ -14,13 +14,23 @@ dotenv.config();
 
 const app = express();
 
-const __filename = fileURLToPath(import.meta.url); 
+const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
+// 1. Simpan konfigurasi CORS ke dalam satu variabel agar konsisten
+const corsOptions = {
+  origin: ["http://localhost:3001", "http://127.0.0.1:3001"],
+  credentials: true,
+  methods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+  allowedHeaders: ["Content-Type", "Authorization"],
+};
 
+// 2. Terapkan ke middleware utama
+app.use(cors(corsOptions));
 
-// middleware
-app.use(cors());
+// 3. Terapkan variabel yang sama untuk preflight OPTIONS agar tidak kembali ke default (*)
+app.options("*", cors(corsOptions));
+
 app.use(express.json());
 
 // test route
@@ -30,23 +40,16 @@ app.get("/", (req, res) => {
 
 // routes
 app.use("/api/laporin/auth", authRoutes);
-// routes
 app.use("/api/laporin/laporan", laporanRoutes);
-
 app.use("/api/laporin/users", userRoutes);
-
 app.use("/api/laporin/laporan/:laporan_id/comments", commentRoutes);
-
 app.use("/api/laporin/categories", categoryRoutes);
 
 // serve uploads folder
 app.use("/uploads", express.static(path.join(__dirname, "uploads")));
 
-
-
-
 // port
-const PORT = process.env.PORT || 3000;
+const PORT = process.env.PORT || 5000;
 app.listen(PORT, () => {
   console.log(`Lapor.in running on port ${PORT}`);
 });

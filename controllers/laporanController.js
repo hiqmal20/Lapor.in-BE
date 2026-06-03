@@ -1,135 +1,286 @@
 import db from "../database.js";
 
-// ================= GET ALL LAPORAN =================
+// =================================================================
+// 1. GET ALL LAPORAN (UNTUK MANAGE REPORTS - GLOBAL)
+// =================================================================
 export const getAllLaporan = async (req, res) => {
   try {
     const [rows] = await db.execute(`
-      SELECT l.*, u.name AS user_name, c.name AS category_name
-      FROM laporan l
-      JOIN users u ON l.user_id = u.id
-      LEFT JOIN categories c ON l.category_id = c.id
-      ORDER BY l.created_at DESC
+      SELECT 
+        laporan.*, 
+        categories.name as category_name,
+        users.name as user_name,
+        admins.name as admin_name
+      FROM laporan 
+      LEFT JOIN categories ON laporan.category_id = categories.id
+      LEFT JOIN users ON laporan.user_id = users.id
+      LEFT JOIN users admins ON laporan.admin_id = admins.id
+      ORDER BY laporan.created_at DESC
     `);
-    res.json(rows);
+    res.json({ data: rows });
   } catch (error) {
-    console.error(error);
-    res.status(500).json({ message: "Server error" });
+    console.error("Error getAllLaporan:", error);
+    res.status(500).json({ message: "Gagal mengambil semua data laporan." });
   }
 };
 
-// ================= GET LAPORAN BY ID =================
+// =================================================================
+// 2. GET LAPORAN BY ID (DETAIL LAPORAN)
+// =================================================================
 export const getLaporanById = async (req, res) => {
+  const { id } = req.params;
   try {
-    const { id } = req.params;
-
     const [rows] = await db.execute(`
-      SELECT l.*, u.name AS user_name, c.name AS category_name
-      FROM laporan l
-      JOIN users u ON l.user_id = u.id
-      LEFT JOIN categories c ON l.category_id = c.id
-      WHERE l.id = ?
+      SELECT 
+        laporan.*, 
+        categories.name as category_name,
+        users.name as user_name,
+        admins.name as admin_name
+      FROM laporan 
+      LEFT JOIN categories ON laporan.category_id = categories.id 
+      LEFT JOIN users ON laporan.user_id = users.id
+      LEFT JOIN users admins ON laporan.admin_id = admins.id
+      WHERE laporan.id = ?
     `, [id]);
 
-    if (rows.length === 0)
-      return res.status(404).json({ message: "Laporan tidak ditemukan" });
+    if (rows.length === 0) {
+      return res.status(404).json({ message: "Laporan tidak ditemukan." });
+    }
 
     res.json(rows[0]);
   } catch (error) {
-    console.error(error);
-    res.status(500).json({ message: "Server error" });
+    console.error("Error getLaporanById:", error);
+    res.status(500).json({ message: "Gagal mengambil detail laporan." });
   }
 };
 
-// ================= GET LAPORAN MILIK SENDIRI =================
+// =================================================================
+// 3. GET MY LAPORAN (UNTUK CITIZEN / USER BIASA)
+// =================================================================
 export const getMyLaporan = async (req, res) => {
+  const userId = req.user.id;
   try {
     const [rows] = await db.execute(`
-      SELECT l.*, c.name AS category_name
-      FROM laporan l
-      LEFT JOIN categories c ON l.category_id = c.id
-      WHERE l.user_id = ?
-      ORDER BY l.created_at DESC
-    `, [req.user.id]);
-
-    res.json(rows);
+      SELECT 
+        laporan.*, 
+        categories.name as category_name,
+        users.name as user_name,
+        admins.name as admin_name
+      FROM laporan 
+      LEFT JOIN categories ON laporan.category_id = categories.id 
+      LEFT JOIN users ON laporan.user_id = users.id
+      LEFT JOIN users admins ON laporan.admin_id = admins.id
+      WHERE laporan.user_id = ?
+      ORDER BY laporan.created_at DESC
+    `, [userId]);
+    res.json({ data: rows });
   } catch (error) {
-    console.error(error);
-    res.status(500).json({ message: "Server error" });
+    console.error("Error getMyLaporan:", error);
+    res.status(500).json({ message: "Gagal mengambil data laporan Anda." });
   }
 };
 
-// ================= CREATE LAPORAN =================
-export const createLaporan = async (req, res) => {
+// =================================================================
+// 4. GET ADMIN LAPORAN (KHUSUS TUGAS ADMIN YANG SEDANG LOGIN)
+// =================================================================
+export const getAdminLaporan = async (req, res) => {
+  const adminId = req.user.id; // Mengunci data hanya untuk admin yang sedang login
   try {
-    const { title, description, category_id } = req.body;
-    const image = req.file ? req.file.filename : null;
+    const [rows] = await db.execute(`
+      SELECT 
+        laporan.*, 
+        categories.name as category_name,
+        users.name as user_name,
+        admins.name as admin_name
+      FROM laporan 
+      LEFT JOIN categories ON laporan.category_id = categories.id 
+      LEFT JOIN users ON laporan.user_id = users.id
+      LEFT JOIN users admins ON laporan.admin_id = admins.id
+      WHERE laporan.admin_id = ?
+      ORDER BY laporan.created_at DESC
+    `, [adminId]);
+    
+    res.json({ data: rows });
+  } catch (error) {
+    console.error("Error getAdminLaporan:", error);
+    res.status(500).json({ message: "Gagal mengambil data laporan tugas Anda." });
+  }
+};
 
-    if (!title || !description)
-      return res.status(400).json({ message: "Title dan deskripsi wajib diisi" });
+// =================================================================
+// 5. CREATE LAPORAN (OTOMATIS ASSIGN JIKA ON DUTY, NULL JIKA SEMUA OFF)
+// =================================================================
+export const createLaporan = async (req, res) => {
+  const { title, description, category_id, priority, location } = req.body;
+  const userId = req.user.id;
+  const image = req.file ? req.file.filename : null;
 
-    const [result] = await db.execute(
-      "INSERT INTO laporan (user_id, category_id, title, description, image) VALUES (?, ?, ?, ?, ?)",
-      [req.user.id, category_id || null, title, description, image]
-    );
+  try {
+    // Cari admin yang STATUSNYA AKTIF (is_on_duty = 1) dengan beban kerja paling ringan
+    const [activeAdmins] = await db.execute(`
+      SELECT u.id 
+      FROM users u
+      LEFT JOIN laporan l ON u.id = l.admin_id AND l.status IN ('pending', 'under_review')
+      WHERE u.role = 'admin' AND u.is_on_duty = 1
+      GROUP BY u.id
+      ORDER BY COUNT(l.id) ASC
+      LIMIT 1
+    `);
 
-    res.status(201).json({
-      message: "Laporan berhasil dibuat",
-      laporan_id: result.insertId,
+    // Sesuai request: Jika ada admin ON DUTY pilih dia, jika semua OFF DUTY set jadi NULL (Available)
+    const assignedAdminId = activeAdmins.length > 0 ? activeAdmins[0].id : null;
+
+    const [result] = await db.execute(`
+      INSERT INTO laporan (title, description, category_id, priority, location, user_id, image, status, admin_id, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, NOW(), NOW())
+    `, [title, description, category_id, priority || 'medium', location, userId, image, assignedAdminId]);
+
+    res.status(201).json({ 
+      message: "Laporan berhasil dibuat", 
+      id: result.insertId,
+      assigned_to: assignedAdminId 
     });
   } catch (error) {
-    console.error(error);
-    res.status(500).json({ message: "Server error" });
+    console.error("Error createLaporan:", error);
+    res.status(500).json({ message: "Gagal membuat laporan baru." });
   }
 };
 
-// ================= UPDATE STATUS LAPORAN (admin) =================
+// =================================================================
+// 6. UPDATE STATUS LAPORAN (REVIEW / APPROVE / REJECT)
+// =================================================================
 export const updateStatusLaporan = async (req, res) => {
+  const { id } = req.params; 
+  const { status, admin_note } = req.body;
+  const adminId = req.user.id; 
+  const adminRole = req.user.role;
+
   try {
-    const { id } = req.params;
-    const { status } = req.body;
+    const [laporan] = await db.execute("SELECT * FROM laporan WHERE id = ?", [id]);
+    if (laporan.length === 0) {
+      return res.status(404).json({ message: "Laporan tidak ditemukan" });
+    }
 
-    const allowedStatus = ["pending", "approved", "rejected"];
-    if (!allowedStatus.includes(status))
+
+    const assignedAdminId = laporan[0].admin_id;
+    if (assignedAdminId != null && number (assignedAdminId) !== adminId) {
+      if (adminRole !== "super_admin" && adminRole !== "superadmin") {
+        res.status(403).json(
+          { message: "Gagal! Laporan ini sedang ditangani oleh admin lain. Anda tidak berhak mengubah jalannya laporan ini." 
+
+          });
+    }}
+
+    const allowedStatus = ["pending", "under_review", "approved", "rejected"];
+    if (status && !allowedStatus.includes(status)) {
       return res.status(400).json({ message: "Status tidak valid" });
+    }
 
-    const [result] = await db.execute(
-      "UPDATE laporan SET status = ? WHERE id = ?",
-      [status, id]
+    const finalStatus = status || laporan[0].status;
+    const finalNote = admin_note !== undefined ? admin_note : laporan[0].admin_note;
+
+    const finalAdminId = assignedAdminId || adminId; // Jika belum ada admin yang ditugaskan, set admin_id ke admin yang melakukan update ini
+
+    // Kunci admin_id ke admin yang melakukan update tindakan ini
+    await db.execute(
+      `UPDATE laporan 
+       SET status = ?, admin_note = ?, admin_id = ?, updated_at = NOW() 
+       WHERE id = ?`,
+      [finalStatus, finalNote, adminId, id]
     );
 
-    if (result.affectedRows === 0)
-      return res.status(404).json({ message: "Laporan tidak ditemukan" });
-
-    res.json({ message: `Status laporan diubah menjadi ${status}` });
+    res.json({
+      message: "Laporan berhasil diperbarui oleh admin",
+      data: { id: parseInt(id), status: finalStatus, admin_note: finalNote, admin_id: finalAdminId }
+    });
   } catch (error) {
-    console.error(error);
-    res.status(500).json({ message: "Server error" });
+    console.error("Error pada updateStatusLaporan:", error);
+    res.status(500).json({ message: "Server error saat memperbarui laporan" });
+  }
+};  
+
+// =================================================================
+// 6B. CLAIM LAPORAN (AMBIL ALIH TUGAS YANG TERSEDIA / AVAILABLE)
+// =================================================================
+export const claimLaporan = async (req, res) => {
+  const { id } = req.params;
+  const adminId = req.user.id;
+  try {
+    const [result] = await db.execute(
+      "UPDATE laporan SET admin_id = ?, updated_at = NOW() WHERE id = ?", 
+      [adminId, id]
+    );
+    
+    if (result.affectedRows === 0) {
+      return res.status(404).json({ message: "Laporan tidak ditemukan." });
+    }
+    res.json({ message: "Laporan berhasil diambil alih oleh Anda." });
+  } catch (error) {
+    console.error("Error claimLaporan:", error);
+    res.status(500).json({ message: "Gagal mengambil tugas laporan." });
   }
 };
 
-// ================= DELETE LAPORAN =================
-export const deleteLaporan = async (req, res) => {
+// =================================================================
+// 7. UPDATE LAPORAN (EDIT DATA OLEH USER)
+// =================================================================
+export const updateLaporan = async (req, res) => {
+  const { id } = req.params;
+  const { title, description, category_id, priority, location } = req.body;
+  const userId = req.user.id;
+
   try {
-    const { id } = req.params;
+    const [check] = await db.execute("SELECT user_id, image FROM laporan WHERE id = ?", [id]);
+    if (check.length === 0) return res.status(404).json({ message: "Laporan tidak ditemukan." });
+    if (check[0].user_id !== userId) return res.status(403).json({ message: "Anda tidak berhak mengedit laporan ini." });
 
-    // cek apakah laporan milik user atau admin/super_admin
-    const [rows] = await db.execute("SELECT * FROM laporan WHERE id = ?", [id]);
+    let image = check[0].image;
+    if (req.file) image = req.file.filename;
 
-    if (rows.length === 0)
-      return res.status(404).json({ message: "Laporan tidak ditemukan" });
+    await db.execute(`
+      UPDATE laporan 
+      SET title = ?, description = ?, category_id = ?, priority = ?, location = ?, image = ?, updated_at = NOW()
+      WHERE id = ?
+    `, [title, description, category_id, priority, location, image, id]);
 
-    const laporan = rows[0];
-    const isOwner = laporan.user_id === req.user.id;
-    const isAdminOrAbove = ["admin", "super_admin"].includes(req.user.role);
-
-    if (!isOwner && !isAdminOrAbove)
-      return res.status(403).json({ message: "Tidak boleh menghapus laporan orang lain" });
-
-    await db.execute("DELETE FROM laporan WHERE id = ?", [id]);
-
-    res.json({ message: "Laporan berhasil dihapus" });
+    res.json({ message: "Laporan berhasil diperbarui oleh pengguna." });
   } catch (error) {
-    console.error(error);
-    res.status(500).json({ message: "Server error" });
+    console.error("Error updateLaporan:", error);
+    res.status(500).json({ message: "Gagal mengubah data laporan." });
+  }
+};
+
+// =================================================================
+// 8. DELETE LAPORAN
+// =================================================================
+export const deleteLaporan = async (req, res) => {
+  const { id } = req.params;
+  try {
+    const [result] = await db.execute("DELETE FROM laporan WHERE id = ?", [id]);
+    if (result.affectedRows === 0) {
+      return res.status(404).json({ message: "Laporan tidak ditemukan." });
+    }
+    res.json({ message: "Laporan berhasil dihapus dari sistem." });
+  } catch (error) {
+    console.error("Error deleteLaporan:", error);
+    res.status(500).json({ message: "Gagal menghapus laporan." });
+  }
+};
+
+// =================================================================
+// 9. GET ALL ADMIN DUTY STATUS (SUPER ADMIN MONITOR)
+// =================================================================
+export const getAdminDutyStatus = async (req, res) => {
+  try {
+    const [admins] = await db.execute(`
+      SELECT id, name, email, phone, is_on_duty, updated_at 
+      FROM users 
+      WHERE role = 'admin'
+      ORDER BY is_on_duty DESC, name ASC
+    `);
+    res.json({ data: admins });
+  } catch (error) {
+    console.error("Error getAdminDutyStatus:", error);
+    res.status(500).json({ message: "Gagal mengambil status monitor kerja para admin." });
   }
 };

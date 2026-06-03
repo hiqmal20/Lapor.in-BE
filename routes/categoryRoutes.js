@@ -15,9 +15,24 @@ const router = express.Router();
 router.get("/", getAllCategories);
 router.get("/:id", getCategoryById);
 
-// hanya admin & super_admin yang bisa CRUD kategori
-router.post("/", authMiddleware, roleMiddleware("admin", "super_admin"), createCategory);
-router.put("/:id", authMiddleware, roleMiddleware("admin", "super_admin"), updateCategory);
-router.delete("/:id", authMiddleware, roleMiddleware("admin", "super_admin"), deleteCategory);
+// hanya admin, super_admin, atau superadmin yang bisa CRUD kategori
+router.post(
+  "/",
+  authMiddleware,
+  roleMiddleware("admin", "super_admin", "superadmin"),
+  createCategory,
+);
+router.put(
+  "/:id",
+  authMiddleware,
+  roleMiddleware("admin", "super_admin", "superadmin"),
+  updateCategory,
+);
+router.delete(
+  "/:id",
+  authMiddleware,
+  roleMiddleware("admin", "super_admin", "superadmin"),
+  deleteCategory,
+);
 
 export default router;
